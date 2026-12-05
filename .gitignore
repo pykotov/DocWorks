@@ -1,0 +1,13 @@
+# Артефакты сборки / Build artifacts
+/target
+
+# Данные рантайма / Runtime data
+/logs/
+/DocWorksTemp/
+*.log
+
+# Локальные секреты / Local secrets
+.env
+
+# Кэш Python / Python cache
+__pycache__/

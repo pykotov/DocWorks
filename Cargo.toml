@@ -1,0 +1,53 @@
+[package]
+name = "docworks"
+version = "0.2.0"
+edition = "2024"
+description = "Сервис для обработки документов"
+authors = ["Котов Павел Юрьевич (Pavel Kotov) <pkotov.com@gmail.com>"]
+
+# `gpu`: optional NVIDIA CUDA acceleration for the recognition (MNN) engine.
+# Default OFF — recognition runs on CPU. Enabling it pulls in `rusto-nn-cuda`
+# (cudarc with dynamic driver loading, so no CUDA toolkit is required to build);
+# at runtime it registers a global GEMM backend for `rusto-nn` and degrades
+# gracefully to CPU when no NVIDIA driver is present.
+#
+# `gpu`: опциональное ускорение распознавания (движок MNN) на NVIDIA CUDA.
+# По умолчанию выключено — распознавание идёт на CPU. Включение подтягивает
+# `rusto-nn-cuda` (cudarc с динамической загрузкой драйвера, сборка без CUDA
+# toolkit); в рантайме регистрирует глобальный GEMM-бэкенд для `rusto-nn` и
+# корректно откатывается на CPU, если драйвер NVIDIA отсутствует.
+[features]
+gpu = ["dep:rusto-nn-cuda"]
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.22"
+getrandom = "0.2"
+axum = "0.8.9"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
+pdfium-render = { version = "0.9.6", features = ["pdfium_latest", "thread_safe"] }
+printpdf = { version = "0.9", default-features = false, features = ["text_layout", "png", "jpeg", "bmp"] }
+pulldown-cmark = "0.13"
+quick-xml = "0.42"
+rusto-rs = { version = "0.4.1", features = ["rten"] }
+# Optional, enabled by the `gpu` feature: registers a CUDA GEMM backend in the
+# shared `rusto-nn` global registry (see `src/ocr.rs`).
+rusto-nn-cuda = { version = "0.4.1", optional = true }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["full"] }
+tower-http = { version = "0.7.1", features = ["trace", "cors"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+windows-service = "0.8"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# Barcode decoding: ZBar algorithms in pure Rust (zedbar) — no C toolchain,
+# no runtime native library, fully offline. Supports EAN/UPC, Code 39/93/128,
+# ITF, DataBar, Codabar, QR and SQ codes (no PDF417 in the library).
+zedbar = "0.7.0"
+
+[dev-dependencies]
+futures = "0.3"
+futures-util = "0.3"
+http = "1"
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DocWorks — веб-интерфейс</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">DocWorks <span class="brand-sub" data-i18n="brand_sub">локальная обработка документов</span></div>
+    <nav class="tabs" id="tabs" aria-label="Разделы" data-i18n-aria="nav_aria">
+      <button class="tab active" data-tab="status" type="button" data-i18n="tab_status">Статус</button>
+      <button class="tab" data-tab="pdf" type="button">PDF</button>
+      <button class="tab" data-tab="images" type="button" data-i18n="tab_images">Изображения</button>
+      <button class="tab" data-tab="text" type="button" data-i18n="tab_text">Текст</button>
+      <button class="tab" data-tab="ocr" type="button">OCR</button>
+      <button class="tab" data-tab="barcode" type="button" data-i18n="tab_barcode">Штрихкоды</button>
+      <button class="tab" data-tab="files" type="button"><span data-i18n="tab_files">Файлы</span> <span class="badge" id="files-badge" hidden></span></button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- ── Статус ─────────────────────────────────────────────── -->
+    <section class="panel active" id="tab-status">
+      <h2 data-i18n="status_h1">Подключение</h2>
+      <p class="hint" data-i18n-html="status_hint1">Интерфейс общается с сервисом по базовому URL. API-ключ хранится только в этом браузере (localStorage) и отправляется в заголовке <code>X-API-Key</code>. Ключ нужен, если сервис запущен с <code>DOCWORKS_API_KEY</code>.</p>
+      <div class="row">
+        <label class="grow"><span data-i18n="label_base">Базовый URL</span>
+          <input id="dw-base" type="text" placeholder="пусто = адрес этой страницы" data-i18n-ph="ph_base" spellcheck="false">
+        </label>
+        <label class="grow"><span data-i18n="label_key">API-ключ</span>
+          <input id="dw-key" type="password" placeholder="нужен при DOCWORKS_API_KEY" data-i18n-ph="ph_key" spellcheck="false">
+        </label>
+      </div>
+      <div class="row">
+        <button class="btn" id="status-save" type="button" data-i18n="btn_save">Сохранить</button>
+        <button class="btn primary" id="status-check" type="button" data-i18n="btn_check">Проверить соединение</button>
+      </div>
+      <div class="card" id="status-out" hidden></div>
+      <h2 data-i18n="status_about">О сервисе</h2>
+      <p class="hint" data-i18n-html="status_hint2">Эта страница — публичная оболочка: её можно открыть без ключа, но все операции выполняются сервисом и при включённой аутентификации требуют ключ. Файлы, загруженные этой сессией, видны во вкладке «Файлы»; при закрытии вкладки группа временных файлов удаляется (best effort, если сервис ещё доступен).</p>
+    </section>
+
+    <!-- ── PDF ────────────────────────────────────────────────── -->
+    <section class="panel" id="tab-pdf">
+      <h2>PDF</h2>
+      <div class="card">
+        <div class="row">
+          <label class="grow"><span data-i18n="file">Файл</span>
+            <input id="pdf-file" type="file" accept="application/pdf,.pdf">
+          </label>
+        </div>
+        <p class="hint" id="pdf-fileinfo" data-i18n="no_file">Файл ещё не загружен.</p>
+        <div class="row">
+          <button class="btn" id="pdf-info" type="button" data-i18n="btn_info">Информация</button>
+        </div>
+        <div class="card inner" id="pdf-info-out" hidden></div>
+      </div>
+
+      <h3 data-i18n="pdf_page_h3">Страница → изображение</h3>
+      <div class="row">
+        <label><span data-i18n="label_page">Страница</span> <input id="pdf-npage" type="number" min="1" value="1"></label>
+        <label><span data-i18n="label_format">Формат</span>
+          <select id="pdf-format">
+            <option value="jpg">JPG</option>
+            <option value="png">PNG</option>
+            <option value="bmp">BMP</option>
+          </select>
+        </label>
+        <label><span data-i18n="label_width">Ширина</span> <input id="pdf-width" type="number" min="1" placeholder="авто" data-i18n-ph="ph_auto"></label>
+        <label><span data-i18n="label_height">Высота</span> <input id="pdf-height" type="number" min="1" placeholder="авто" data-i18n-ph="ph_auto"></label>
+        <button class="btn primary" id="pdf-render" type="button" data-i18n="btn_render">Отрисовать</button>
+      </div>
+      <div class="card preview" id="pdf-page-out" hidden></div>
+
+      <h3 data-i18n="pdf_pages_h3">Все страницы → изображения</h3>
+      <p class="hint" data-i18n-html="pdf_pages_hint">Количество страниц ограничивает <code>DOCWORKS_MAX_PAGES</code> сервиса.</p>
+      <div class="row">
+        <label><span data-i18n="label_format">Формат</span>
+          <select id="pdf-pages-format">
+            <option value="jpg">JPG</option>
+            <option value="png">PNG</option>
+            <option value="bmp">BMP</option>
+          </select>
+        </label>
+        <label><span data-i18n="label_width">Ширина</span> <input id="pdf-pages-width" type="number" min="1" placeholder="авто" data-i18n-ph="ph_auto"></label>
+        <label><span data-i18n="label_height">Высота</span> <input id="pdf-pages-height" type="number" min="1" placeholder="авто" data-i18n-ph="ph_auto"></label>
+        <label class="check"><input id="pdf-pages-keepratio" type="checkbox" checked><span data-i18n="keep_ratio">Сохранять пропорции</span></label>
+        <button class="btn primary" id="pdf-pages" type="button" data-i18n="btn_convert">Конвертировать</button>
+      </div>
+      <div class="card grid" id="pdf-pages-out" hidden></div>
+    </section>
+
+    <!-- ── Изображения ────────────────────────────────────────── -->
+    <section class="panel" id="tab-images">
+      <h2 data-i18n="tab_images">Изображения</h2>
+
+      <h3 data-i18n="img_resize_h3">Масштабировать</h3>
+      <div class="row">
+        <label class="grow"><span data-i18n="file">Файл</span>
+          <input id="img-file" type="file" accept="image/png,image/jpeg,image/bmp,.jpg,.jpeg,.png,.bmp">
+        </label>
+      </div>
+      <p class="hint" id="img-fileinfo" data-i18n="no_file">Файл ещё не загружен.</p>
+      <div class="row">
+        <label><span data-i18n="label_width">Ширина</span> <input id="img-width" type="number" min="1" placeholder="авто" data-i18n-ph="ph_auto"></label>
+        <label><span data-i18n="label_height">Высота</span> <input id="img-height" type="number" min="1" placeholder="авто" data-i18n-ph="ph_auto"></label>
+        <label><span data-i18n="label_format">Формат</span>
+          <select id="img-format">
+            <option value="" data-i18n="fmt_same">как во входном</option>
+            <option value="jpg">JPG</option>
+            <option value="png">PNG</option>
+            <option value="bmp">BMP</option>
+          </select>
+        </label>
+        <label><span data-i18n="label_quality">Качество</span> <input id="img-quality" type="number" min="1" max="100" placeholder="авто (JPG)" data-i18n-ph="ph_quality"></label>
+        <label class="check"><input id="img-keepratio" type="checkbox" checked><span data-i18n="keep_ratio">Сохранять пропорции</span></label>
+        <button class="btn primary" id="img-resize" type="button" data-i18n="btn_resize">Масштабировать</button>
+      </div>
+      <div class="card preview" id="img-resize-out" hidden></div>
+
+      <h3 data-i18n="imgpdf_h3">Изображения → PDF</h3>
+      <p class="hint" data-i18n="imgpdf_hint">Каждое изображение становится отдельной страницей; порядок — как в списке ниже.</p>
+      <div class="row">
+        <label class="grow"><span data-i18n="label_files">Файлы</span>
+          <input id="imgpdf-files" type="file" accept="image/png,image/jpeg,image/bmp,.jpg,.jpeg,.png,.bmp" multiple>
+        </label>
+        <label><span data-i18n="label_size">Размер</span>
+          <select id="imgpdf-pagesize">
+            <option value="a4">A4</option>
+            <option value="letter">Letter</option>
+          </select>
+        </label>
+        <label><span data-i18n="label_margin">Поля, мм</span> <input id="imgpdf-margin" type="number" min="0" max="60" value="10"></label>
+        <button class="btn primary" id="imgpdf" type="button" data-i18n="btn_buildpdf">Собрать PDF</button>
+      </div>
+      <ul class="chips" id="imgpdf-list"></ul>
+      <div class="card preview" id="imgpdf-out" hidden></div>
+    </section>
+
+    <!-- ── Текст ──────────────────────────────────────────────── -->
+    <section class="panel" id="tab-text">
+      <h2 data-i18n="tab_text">Текст</h2>
+
+      <h3 data-i18n="md_h3">Markdown → PDF</h3>
+      <textarea id="md-text" rows="10" spellcheck="false" placeholder="# Заголовок&#10;&#10;Текст в формате Markdown…" data-i18n-ph="ph_md"></textarea>
+      <div class="row">
+        <label><span data-i18n="label_size">Размер</span>
+          <select id="md-pagesize">
+            <option value="a4">A4</option>
+            <option value="letter">Letter</option>
+          </select>
+        </label>
+        <label><span data-i18n="label_margin">Поля, мм</span> <input id="md-margin" type="number" min="0" max="60" value="10"></label>
+        <button class="btn primary" id="md-btn" type="button" data-i18n="btn_topdf">В PDF</button>
+      </div>
+      <div class="card preview" id="md-out" hidden></div>
+
+      <h3 data-i18n="docx_h3">DOCX → текст / Markdown</h3>
+      <div class="row">
+        <label class="grow"><span data-i18n="label_docx">Файл .docx</span>
+          <input id="docx-file" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+        </label>
+      </div>
+      <p class="hint" id="docx-fileinfo" data-i18n="docx_hint">Файл ещё не выбран (передаётся напрямую, без временной загрузки).</p>
+      <div class="row">
+        <button class="btn" id="docx-text" type="button" data-i18n="btn_totext">В текст</button>
+        <button class="btn" id="docx-md" type="button" data-i18n="btn_tomd">В Markdown</button>
+        <button class="btn" id="docx-copy" type="button" data-i18n="btn_copy">Копировать</button>
+        <a class="btn" id="docx-download" href="#" hidden data-i18n="btn_download">Скачать</a>
+      </div>
+      <textarea id="docx-out" rows="12" spellcheck="false" hidden></textarea>
+    </section>
+
+    <!-- ── OCR ────────────────────────────────────────────────── -->
+    <section class="panel" id="tab-ocr">
+      <h2 data-i18n="ocr_h2">OCR</h2>
+      <div class="row">
+        <label class="grow"><span data-i18n="label_ocrfile">Файл (изображение или PDF)</span>
+          <input id="ocr-file" type="file" accept="image/png,image/jpeg,image/bmp,.jpg,.jpeg,.png,.bmp,application/pdf,.pdf">
+        </label>
+        <label><span data-i18n="label_pages">Страницы</span> <input id="ocr-pages" type="text" placeholder="все (напр. 1,3,5)" data-i18n-ph="ph_pages" spellcheck="false"></label>
+        <button class="btn primary" id="ocr-btn" type="button" data-i18n="btn_recognize">Распознать</button>
+      </div>
+      <p class="hint" id="ocr-fileinfo" data-i18n="no_file">Файл ещё не загружен.</p>
+      <p class="hint" id="ocr-progress" hidden></p>
+      <textarea id="ocr-out" rows="10" spellcheck="false" hidden></textarea>
+      <div class="row">
+        <button class="btn" id="ocr-copy" type="button" data-i18n="btn_copy">Копировать</button>
+        <a class="btn" id="ocr-download" href="#" hidden data-i18n="btn_dltxt">Скачать .txt</a>
+      </div>
+    </section>
+
+    <!-- ── Штрихкоды ──────────────────────────────────────────── -->
+    <section class="panel" id="tab-barcode">
+      <h2 data-i18n="barcode_h2">Штрихкоды и QR</h2>
+      <p class="hint" data-i18n-html="barcode_hint">Офлайн-распознавание (zedbar, чистый Rust). Изображение (JPG/PNG/BMP) или PDF — до <code>DOCWORKS_MAX_PAGES</code> страниц за запрос.</p>
+      <div class="row">
+        <label class="grow"><span data-i18n="label_ocrfile">Файл (изображение или PDF)</span>
+          <input id="bc-file" type="file" accept="image/png,image/jpeg,image/bmp,.jpg,.jpeg,.png,.bmp,application/pdf,.pdf">
+        </label>
+      </div>
+      <p class="hint" id="bc-fileinfo" data-i18n="no_file">Файл ещё не загружен.</p>
+      <div class="row">
+        <label><span data-i18n="label_pages">Страницы</span> <input id="bc-pages" type="text" placeholder="все (напр. 1,3,5)" data-i18n-ph="ph_pages" spellcheck="false"></label>
+        <label class="grow"><span data-i18n="label_formats">Форматы</span> <input id="bc-formats" type="text" placeholder="все (напр. qr,code128,ean13)" data-i18n-ph="ph_formats" spellcheck="false"></label>
+        <button class="btn primary" id="bc-btn" type="button" data-i18n="btn_readcodes">Прочитать коды</button>
+      </div>
+      <p class="hint" id="bc-empty" data-i18n="bc_empty" hidden>Коды не найдены.</p>
+      <table id="bc-table" hidden>
+        <thead><tr><th data-i18n="th_page">Стр.</th><th data-i18n="th_type">Тип</th><th data-i18n="th_value">Значение</th><th data-i18n="th_bbox">Границы</th></tr></thead>
+        <tbody id="bc-body"></tbody>
+      </table>
+      <div class="row">
+        <button class="btn" id="bc-copy" type="button" data-i18n="btn_copy">Копировать</button>
+        <a class="btn" id="bc-download" href="#" hidden data-i18n="btn_dltxt">Скачать .txt</a>
+      </div>
+    </section>
+
+    <!-- ── Файлы ──────────────────────────────────────────────── -->
+    <section class="panel" id="tab-files">
+      <h2 data-i18n="files_h2">Файлы этой сессии</h2>
+      <p class="hint" data-i18n-html="files_hint1">Здесь только файлы, загруженные этим браузером (группа <code id="files-group"></code>). У сервиса нет перечисления каталога: имена файлов сгенерированы криптографически (unguessable), доступны только download/delete/clean по точному имени.</p>
+      <p class="hint" id="files-empty" data-i18n="files_empty">Пока пусто — загрузите файл на любой вкладке.</p>
+      <table id="files-table" hidden>
+        <thead><tr><th data-i18n="th_name">Имя</th><th></th></tr></thead>
+        <tbody id="files-body"></tbody>
+      </table>
+      <div class="row">
+        <button class="btn danger" id="files-clean" type="button" data-i18n="btn_deletegroup">Удалить всю группу</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot" data-i18n-html="foot">DocWorks · полностью офлайн · <a href="/" target="_blank" rel="noopener">JSON API</a></footer>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

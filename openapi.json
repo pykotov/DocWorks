@@ -1,0 +1,876 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "DocWorks",
+    "version": "0.1.0",
+    "description": "Local offline document-processing service (JPG/PNG/BMP/PDF/DOCX) on Rust/axum.\n\nConventions:\n- All data endpoints are `POST` with a JSON body (`Content-Type: application/json`); the exceptions are `GET /` and `GET /health`.\n- Input — exactly one of: `file` (a path on the server, relative to `DOCWORKS_FILE_ROOT`) or `data` (base64 file bytes).\n- Endpoints that return bytes additionally accept `output: \"file\"` + `temp_id`: the result is saved directly under `DOCWORKS_FILE_ROOT` (no `temp/` prefix) and the response is JSON `{\"name\": \"...\"}`; reading — `POST /temp/download`, deleting — `POST /temp/delete` (one file) or `POST /temp/clean` (a whole group). Temp files are NOT listed by the API; names are unguessable (16 bytes of CSPRNG → 32 hex chars). They are NOT auto-deleted.\n- Errors — always JSON `{\"error\": \"message\"}`; codes 400/404/415/422/500. Code 503 — the OCR pool is exhausted, a temporary state, the request can be retried. Error messages are bilingual: Russian first, then English, separated by ` / `.\n- Authentication — optional: if the service is run with env `DOCWORKS_API_KEY`, all endpoints (except `GET /health`) require the header `X-API-Key: <key>` (precedence) or `Authorization: Bearer <key>`; otherwise — `401` + JSON `{\"error\": ...}`. Exception: `GET /` is public for **local** (loopback, `127.0.0.1`/`::1`) clients when the key is **absent** (a wrong key or a network client → `401`). Without a key the bind is `127.0.0.1` only; network — only with `DOCWORKS_API_KEY` or an explicit `DOCWORKS_ALLOW_PUBLIC_BIND=1`.\n- No request-body size limit is set (large base64 payloads are accepted).\n- OCR (PP-OCRv6 recognition + PP-OCRv5 detection, via rusto) is fully local, Cyrillic is supported; maximum pages per request — `DOCWORKS_MAX_PAGES` (default 30)."
+  },
+  "servers": [
+    { "url": "http://localhost:12549" }
+  ],
+  "security": [
+    { "ApiKeyHeader": [] }
+  ],
+  "tags": [
+    { "name": "meta", "description": "Index and health check" },
+    { "name": "pdf", "description": "PDF: page rasterization, merging" },
+    { "name": "image", "description": "Images: resize, images → PDF" },
+    { "name": "markdown", "description": "Markdown → PDF" },
+    { "name": "word", "description": "DOCX → text / Markdown (legacy .doc is not supported)" },
+    { "name": "ocr", "description": "Local text recognition (OCR)" },
+    { "name": "barcode", "description": "Barcode / QR code detection (zedbar, pure Rust)" },
+    { "name": "temp", "description": "Temporary files (output=file mode)" }
+  ],
+  "paths": {
+    "/": {
+      "get": {
+        "tags": ["meta"],
+        "operationId": "getIndex",
+        "summary": "Index: JSON description of all endpoints",
+        "responses": {
+          "200": {
+            "description": "JSON with endpoint and parameter descriptions",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ServiceIndex" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": ["meta"],
+        "operationId": "getHealth",
+        "summary": "Health check",
+        "responses": {
+          "200": {
+            "description": "The service is running",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HealthResponse" },
+                "example": {
+                  "status": "ok",
+                  "service": "docworks",
+                  "version": "0.1.0",
+                  "ocr_backend": "CPU",
+                  "ocr_pool_size": 4,
+                  "max_pages": 30
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pdf/to-image": {
+      "post": {
+        "tags": ["pdf"],
+        "operationId": "pdfToImage",
+        "summary": "PDF → JPG/PNG/BMP (single page)",
+        "description": "Rasterizes a PDF page (`npage`, 1-based, default 1). `width`/`height` — target size in px (if only one side is given, the aspect ratio is preserved).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PdfToImageRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Image bytes; with `output: \"file\"` — JSON `{name}` with the temp file name",
+            "content": {
+              "image/jpeg": { "schema": { "type": "string", "format": "binary" } },
+              "image/png": { "schema": { "type": "string", "format": "binary" } },
+              "image/bmp": { "schema": { "type": "string", "format": "binary" } },
+              "application/json": {
+                "description": "Only with `output: \"file\"`",
+                "schema": { "$ref": "#/components/schemas/TempName" },
+                "example": { "name": "ab12cd34.jpg" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/pdf/to-images": {
+      "post": {
+        "tags": ["pdf"],
+        "operationId": "pdfToImages",
+        "summary": "PDF → all pages (JPG/PNG/BMP, JSON array)",
+        "description": "Rasterizes each PDF page (up to `DOCWORKS_MAX_PAGES`) and returns an array: one element per page.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PdfToImagesRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON array of pages; with `output: \"file\"` the `data` field of each element is replaced by `name`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/PageImage" }
+                },
+                "example": [
+                  { "page": 1, "width": 1240, "height": 1754, "mime": "image/jpeg", "data": "base64…" },
+                  { "page": 2, "width": 1240, "height": 1754, "mime": "image/jpeg", "data": "base64…" }
+                ]
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/image/resize": {
+      "post": {
+        "tags": ["image"],
+        "operationId": "imageResize",
+        "summary": "Image upscaling/downscaling",
+        "description": "Target size in px; if only one side is given, the aspect ratio is preserved. When both sides are given, the `keep_ratio` parameter (default true) fits the image into the width×height frame keeping the aspect ratio; false — exactly width×height. Output defaults to the input format.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ResizeRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Image bytes; with `output: \"file\"` — JSON `{name}` with the temp file name",
+            "content": {
+              "image/jpeg": { "schema": { "type": "string", "format": "binary" } },
+              "image/png": { "schema": { "type": "string", "format": "binary" } },
+              "image/bmp": { "schema": { "type": "string", "format": "binary" } },
+              "application/json": {
+                "description": "Only with `output: \"file\"`",
+                "schema": { "$ref": "#/components/schemas/TempName" },
+                "example": { "name": "ab12cd34.png" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/images/to-pdf": {
+      "post": {
+        "tags": ["image"],
+        "operationId": "imagesToPdf",
+        "summary": "JPG/PNG/BMP → PDF (one page per image)",
+        "description": "Builds a single PDF: the order of images in the list defines the page order.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ImagesToPdfRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "PDF bytes; with `output: \"file\"` — JSON `{name}` with the temp file name",
+            "content": {
+              "application/pdf": { "schema": { "type": "string", "format": "binary" } },
+              "application/json": {
+                "description": "Only with `output: \"file\"`",
+                "schema": { "$ref": "#/components/schemas/TempName" },
+                "example": { "name": "ab12cd34.pdf" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/markdown/to-pdf": {
+      "post": {
+        "tags": ["markdown"],
+        "operationId": "markdownToPdf",
+        "summary": "Markdown → PDF",
+        "description": "Own renderer: Cyrillic, headings, lists, code. If both `text` and `file` are given, `text` wins.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MarkdownToPdfRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "PDF bytes; with `output: \"file\"` — JSON `{name}` with the temp file name",
+            "content": {
+              "application/pdf": { "schema": { "type": "string", "format": "binary" } },
+              "application/json": {
+                "description": "Only with `output: \"file\"`",
+                "schema": { "$ref": "#/components/schemas/TempName" },
+                "example": { "name": "ab12cd34.pdf" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/docx/to-text": {
+      "post": {
+        "tags": ["word"],
+        "operationId": "docxToText",
+        "summary": "DOCX → plain text",
+        "description": "Offline .docx → text conversion (zip + quick-xml, no external tools). Headings Title/Heading1..9/Заголовок1..9, bold/italic/strikethrough, lists (as «• item»), tables (cells separated by a tab), links `[text](url)`. Attachments, images and footnotes are ignored. Legacy binary .doc is not supported (415 with a hint to rename to .docx).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DocxRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The document text (no trailing newline); with `output: \"file\"` — JSON `{name}` with the temp file name (.txt)",
+            "content": {
+              "text/plain": { "schema": { "type": "string" } },
+              "application/json": {
+                "description": "Only with `output: \"file\"`",
+                "schema": { "$ref": "#/components/schemas/TempName" },
+                "example": { "name": "ab12cd34.txt" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/docx/to-markdown": {
+      "post": {
+        "tags": ["word"],
+        "operationId": "docxToMarkdown",
+        "summary": "DOCX → Markdown",
+        "description": "Offline .docx → Markdown conversion (zip + quick-xml, no external tools). Headings Title/Heading1..9/Заголовок1..9 (levels >6 collapse to ######), **bold**/*italic*/~~strikethrough~~, lists `-`, tables `| … |` with a separator, links `[text](url)`; one trailing newline. Attachments, images and footnotes are ignored. Legacy binary .doc is not supported (415 with a hint to rename to .docx).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DocxRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A Markdown document; with `output: \"file\"` — JSON `{name}` with the temp file name (.md)",
+            "content": {
+              "text/markdown": { "schema": { "type": "string" } },
+              "application/json": {
+                "description": "Only with `output: \"file\"`",
+                "schema": { "$ref": "#/components/schemas/TempName" },
+                "example": { "name": "ab12cd34.md" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/ocr": {
+      "post": {
+        "tags": ["ocr"],
+        "operationId": "ocr",
+        "summary": "Text recognition (OCR) in JPG/PNG/BMP/PDF",
+        "description": "Local engine (PP-OCRv6 recognition + PP-OCRv5 detection, via rusto), a pool of `DOCWORKS_OCR_POOL_SIZE` instances, Cyrillic is supported. For PDF — up to `DOCWORKS_MAX_PAGES` pages per request.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/OcrRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recognized text. For a multi-page PDF the text of the pages is concatenated with newlines (`\\n`) in page order.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OcrResponse" },
+                "example": {
+                  "text": "ООО Ромашка\nСчёт № 42 от 01.05.2026\nИтого: 100.00 ₽",
+                  "pages": 1,
+                  "duration_ms": 187
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" },
+          "503": {
+            "description": "OCR pool exhausted (all engines busy) — a temporary state, the request can be retried",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "error": "пул OCR исчерпан (все движки заняты) / OCR pool exhausted (all engines busy)" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/barcode/read": {
+      "post": {
+        "tags": ["barcode"],
+        "operationId": "barcodeRead",
+        "summary": "Detect barcodes / QR codes in a JPG/PNG/BMP image or a PDF",
+        "description": "Decodes with **zedbar** — a pure-Rust engine: fully offline, no C toolchain at build time and no native runtime library, so the same build runs everywhere (including the slim Docker image). For PDF — up to `DOCWORKS_MAX_PAGES` pages per request. There is no `output: \"file\"` mode (the result is always JSON) and no confidence/`quality` metric.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BarcodeReadRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The decoded symbols in scan order; an empty `barcodes` array when nothing is found.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BarcodeReadResponse" },
+                "example": {
+                  "barcodes": [
+                    { "type": "qr", "value": "https://docworks.local/barcode", "page": 1, "bbox": { "x": 12, "y": 34, "w": 200, "h": 198 } }
+                  ],
+                  "pages": 1,
+                  "duration_ms": 41
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/pdf/info": {
+      "post": {
+        "tags": ["pdf"],
+        "operationId": "pdfInfo",
+        "summary": "PDF information",
+        "description": "Page count, version, page size, orientation, paper format, metadata.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PdfInfoRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "PDF information",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PdfInfoResponse" },
+                "example": {
+                  "pages": 1,
+                  "file_size": 639,
+                  "pdf_version": "1.7",
+                  "width": 595.0,
+                  "height": 842.0,
+                  "orientation": "portrait",
+                  "paper_size": "A4",
+                  "metadata": {
+                    "Title": "Отчёт",
+                    "Author": "Департамент",
+                    "CreationDate": "D:20260101120000Z"
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/temp/upload": {
+      "post": {
+        "tags": ["temp"],
+        "operationId": "tempUpload",
+        "summary": "Add a temp file",
+        "description": "Saves the client bytes directly under `DOCWORKS_FILE_ROOT` (no `temp/` prefix). Type by signature: `%PDF` → `.pdf`, otherwise an image (png/jpg/bmp); unknown type — 415. Temp files are NOT listed by the API; names are unguessable (16 bytes of CSPRNG → 32 hex chars). They are NOT auto-deleted — use /temp/delete or /temp/clean.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TempUploadRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The name of the saved file",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TempName" },
+                "example": { "name": "ab12cd34.png" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "415": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/temp/download": {
+      "post": {
+        "tags": ["temp"],
+        "operationId": "tempDownload",
+        "summary": "Download a temp file",
+        "description": "Returns the exact bytes of the file; 404 if the file is not found. Temp files are NOT listed by the API; names are unguessable (16 bytes of CSPRNG → 32 hex chars). They are NOT auto-deleted — use /temp/delete or /temp/clean.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TempNameRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The file bytes",
+            "content": {
+              "application/octet-stream": {
+                "schema": { "type": "string", "format": "binary" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/temp/delete": {
+      "post": {
+        "tags": ["temp"],
+        "operationId": "tempDelete",
+        "summary": "Delete a temp file",
+        "description": "Deletes one file; an empty group directory is removed automatically (best effort). Temp files are NOT listed by the API; names are unguessable (16 bytes of CSPRNG → 32 hex chars). They are NOT auto-deleted — use /temp/delete or /temp/clean.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TempNameRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The name of the deleted file",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TempName" },
+                "example": { "name": "ab12cd34.png" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/temp/clean": {
+      "post": {
+        "tags": ["temp"],
+        "operationId": "tempClean",
+        "summary": "Delete a whole group of temp files",
+        "description": "Deletes the whole `<temp_id>` directory under `DOCWORKS_FILE_ROOT`; 404 if the group does not exist. Temp files are NOT listed by the API; names are unguessable (16 bytes of CSPRNG → 32 hex chars). They are NOT auto-deleted — use /temp/delete or /temp/clean.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TempCleanRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The deleted group",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TempIdResult" },
+                "example": { "temp_id": "batch-42" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "Error": {
+        "description": "Error: JSON `{\"error\": \"message\"}` (400 — malformed request/parameters; 404 — file not found; 415 — unsupported file type or content; 422 — wrong type/missing field; 401 — API key missing or wrong when `DOCWORKS_API_KEY` is set; 500 — internal error). The message is bilingual: Russian first, then English, separated by ` / `.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Error" }
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "ApiKeyHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "The API key from env `DOCWORKS_API_KEY`. Alternative — `Authorization: Bearer <key>` (the scheme is case-insensitive); if both are given, `X-API-Key` takes precedence. `GET /health` is accessible without a key; `GET /` — also without a key for **local** (loopback) clients, but only when the key is **absent**. If `DOCWORKS_API_KEY` is not set, the service runs without authentication."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": { "type": "string", "description": "Human-readable error message (bilingual: Russian / English, separated by ` / `)" }
+        }
+      },
+      "OutputMode": {
+        "type": "string",
+        "enum": ["data", "file"],
+        "default": "data",
+        "description": "data (default) — the result is returned in the response body; file — the result is saved as a temp file directly under DOCWORKS_FILE_ROOT (no `temp/` prefix), and the response is JSON {name}."
+      },
+      "TempId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]+$",
+        "description": "A group of temp files; used only with output=\"file\". Files are placed under DOCWORKS_FILE_ROOT/<temp_id>/ and deleted as a group via POST /temp/clean."
+      },
+      "PdfToImageRequest": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string", "description": "A PDF file on the server (relative to DOCWORKS_FILE_ROOT). Mutually exclusive with data." },
+          "data": { "type": "string", "description": "PDF bytes in base64. Mutually exclusive with file." },
+          "format": { "type": "string", "enum": ["jpg", "png", "bmp"], "default": "jpg", "description": "Output image format" },
+          "width": { "type": "integer", "minimum": 1, "description": "Target width in px (aspect ratio preserved if only one side is given)" },
+          "height": { "type": "integer", "minimum": 1, "description": "Target height in px (aspect ratio preserved if only one side is given)" },
+          "npage": { "type": "integer", "minimum": 1, "default": 1, "description": "Page number, 1-based" },
+          "output": { "$ref": "#/components/schemas/OutputMode" },
+          "temp_id": { "$ref": "#/components/schemas/TempId" }
+        },
+        "oneOf": [
+          { "required": ["file"] },
+          { "required": ["data"] }
+        ]
+      },
+      "PdfToImagesRequest": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string", "description": "A PDF file on the server (relative to DOCWORKS_FILE_ROOT). Mutually exclusive with data." },
+          "data": { "type": "string", "description": "PDF bytes in base64. Mutually exclusive with file." },
+          "format": { "type": "string", "enum": ["jpg", "png", "bmp"], "default": "jpg", "description": "Output format, applied to all pages" },
+          "width": { "type": "integer", "minimum": 1, "description": "Target width of each page in px" },
+          "height": { "type": "integer", "minimum": 1, "description": "Target height of each page in px" },
+          "keep_ratio": { "type": "boolean", "default": true, "description": "When both sides are given: true — the page is fitted into the width×height frame keeping the aspect ratio; false — exactly width×height" },
+          "output": { "$ref": "#/components/schemas/OutputMode" },
+          "temp_id": { "$ref": "#/components/schemas/TempId" }
+        },
+        "oneOf": [
+          { "required": ["file"] },
+          { "required": ["data"] }
+        ]
+      },
+      "ResizeRequest": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string", "description": "The source image on the server (.jpg/.png/.bmp, relative to DOCWORKS_FILE_ROOT). Mutually exclusive with data." },
+          "data": { "type": "string", "description": "Image bytes (.jpg/.png/.bmp) in base64. Mutually exclusive with file." },
+          "width": { "type": "integer", "minimum": 1, "description": "Target width in px (at least one of width/height is required)" },
+          "height": { "type": "integer", "minimum": 1, "description": "Target height in px (at least one of width/height is required)" },
+          "keep_ratio": { "type": "boolean", "default": true, "description": "When both sides are given: true — the image is fitted into the width×height frame keeping the aspect ratio; false — exactly width×height" },
+          "format": { "type": "string", "enum": ["jpg", "png", "bmp"], "description": "Output format (default — the input format)" },
+          "quality": { "type": "integer", "minimum": 1, "maximum": 100, "description": "JPEG quality (default — the codec quality)" },
+          "output": { "$ref": "#/components/schemas/OutputMode" },
+          "temp_id": { "$ref": "#/components/schemas/TempId" }
+        },
+        "oneOf": [
+          { "required": ["file"] },
+          { "required": ["data"] }
+        ],
+        "anyOf": [
+          { "required": ["width"] },
+          { "required": ["height"] }
+        ]
+      },
+      "ImagesToPdfRequest": {
+        "type": "object",
+        "properties": {
+          "files": { "type": "string", "description": "Comma-separated list of image paths (each — a separate PDF page), relative to DOCWORKS_FILE_ROOT. Mutually exclusive with data." },
+          "data": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "A JSON array of base64 image bytes (each — a separate PDF page). Mutually exclusive with files."
+          },
+          "pagesize": { "type": "string", "enum": ["a4", "letter"], "default": "a4", "description": "Page format" },
+          "margin": { "type": "number", "minimum": 0, "maximum": 60, "default": 10, "description": "Page margin in mm" },
+          "output": { "$ref": "#/components/schemas/OutputMode" },
+          "temp_id": { "$ref": "#/components/schemas/TempId" }
+        },
+        "oneOf": [
+          { "required": ["files"] },
+          { "required": ["data"] }
+        ]
+      },
+      "MarkdownToPdfRequest": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "Markdown text. If both fields are present, text wins." },
+          "file": { "type": "string", "description": "A .md Markdown file on the server (relative to DOCWORKS_FILE_ROOT)." },
+          "pagesize": { "type": "string", "enum": ["a4", "letter"], "default": "a4", "description": "Page format" },
+          "margin": { "type": "number", "minimum": 0, "maximum": 60, "default": 10, "description": "Page margin in mm" },
+          "output": { "$ref": "#/components/schemas/OutputMode" },
+          "temp_id": { "$ref": "#/components/schemas/TempId" }
+        },
+        "anyOf": [
+          { "required": ["text"] },
+          { "required": ["file"] }
+        ]
+      },
+      "DocxRequest": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string", "description": "A .docx file on the server (relative to DOCWORKS_FILE_ROOT). Mutually exclusive with data." },
+          "data": { "type": "string", "description": ".docx bytes in base64. Mutually exclusive with file. Legacy binary .doc is not supported (415)." },
+          "output": { "$ref": "#/components/schemas/OutputMode" },
+          "temp_id": { "$ref": "#/components/schemas/TempId" }
+        },
+        "oneOf": [
+          { "required": ["file"] },
+          { "required": ["data"] }
+        ]
+      },
+      "OcrRequest": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string", "description": "An image (.jpg/.png/.bmp) or a PDF on the server (relative to DOCWORKS_FILE_ROOT). Mutually exclusive with data." },
+          "data": { "type": "string", "description": "Image (.jpg/.png/.bmp) or PDF bytes in base64. Mutually exclusive with file." },
+          "pages": { "type": "string", "description": "For PDF: 1-based page numbers separated by commas (e.g. \"1,3\"); default — all, no more than DOCWORKS_MAX_PAGES" }
+        },
+        "oneOf": [
+          { "required": ["file"] },
+          { "required": ["data"] }
+        ]
+      },
+      "PdfInfoRequest": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string", "description": "A PDF file on the server (relative to DOCWORKS_FILE_ROOT). Mutually exclusive with data." },
+          "data": { "type": "string", "description": "PDF bytes in base64. Mutually exclusive with file." }
+        },
+        "oneOf": [
+          { "required": ["file"] },
+          { "required": ["data"] }
+        ]
+      },
+      "TempUploadRequest": {
+        "type": "object",
+        "required": ["data"],
+        "properties": {
+          "data": { "type": "string", "description": "File bytes in base64; type determined by signature: %PDF → .pdf, otherwise an image (png/jpg/bmp)" },
+          "temp_id": { "$ref": "#/components/schemas/TempId" }
+        }
+      },
+      "TempNameRequest": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "description": "The temp file name, relative to DOCWORKS_FILE_ROOT (e.g. `ab12cd34.png` or `<temp_id>/ab12cd34.png`; no `temp/` prefix)" }
+        }
+      },
+      "TempCleanRequest": {
+        "type": "object",
+        "required": ["temp_id"],
+        "properties": {
+          "temp_id": { "$ref": "#/components/schemas/TempId" }
+        }
+      },
+      "ServiceIndex": {
+        "type": "object",
+        "required": ["name", "version", "endpoints"],
+        "properties": {
+          "name": { "const": "docworks" },
+          "version": { "type": "string" },
+          "description": { "type": "string" },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "method": { "type": "string" },
+                "path": { "type": "string" },
+                "description": { "type": "string" },
+                "body": { "type": "array", "items": { "type": "string" } },
+                "response": { "type": "string" }
+              }
+            }
+          },
+          "note": { "type": "string" }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["status", "service", "version", "ocr_backend", "ocr_pool_size", "max_pages"],
+        "properties": {
+          "status": { "const": "ok" },
+          "service": { "const": "docworks" },
+          "version": { "type": "string", "description": "The service version (CARGO_PKG_VERSION from Cargo.toml)" },
+          "ocr_backend": { "enum": ["CPU", "GPU"], "description": "The OCR recognition backend actually in use: \"GPU\" when built with the `gpu` cargo feature and a CUDA backend was registered, otherwise \"CPU\"" },
+          "ocr_pool_size": { "type": "integer", "minimum": 1, "description": "Number of OCR engines in the pool (DOCWORKS_OCR_POOL_SIZE)" },
+          "max_pages": { "type": "integer", "minimum": 1, "description": "Maximum PDF pages per OCR request (DOCWORKS_MAX_PAGES)" }
+        }
+      },
+      "OcrResponse": {
+        "type": "object",
+        "required": ["text", "pages", "duration_ms"],
+        "properties": {
+          "text": { "type": "string", "description": "Recognized text; for PDF — the text of all requested pages, concatenated with a newline (\\n) in page order" },
+          "pages": { "type": "integer", "minimum": 1, "description": "Number of pages processed (1 for an image)" },
+          "duration_ms": { "type": "integer", "minimum": 0, "description": "Total processing time (all requested pages), milliseconds" }
+        }
+      },
+      "BarcodeReadRequest": {
+        "type": "object",
+        "properties": {
+          "file": { "type": "string", "description": "An image (.jpg/.png/.bmp) or a PDF on the server (relative to DOCWORKS_FILE_ROOT). Mutually exclusive with data." },
+          "data": { "type": "string", "description": "Image (.jpg/.png/.bmp) or PDF bytes in base64. Mutually exclusive with file." },
+          "pages": { "type": "string", "description": "For PDF: 1-based page numbers separated by commas (e.g. \"1,3\"); default — all, no more than DOCWORKS_MAX_PAGES" },
+          "formats": { "type": "string", "description": "Comma-separated symbologies to decode (e.g. \"qr,code128,ean13\"); default — all supported. Case-insensitive, dashes tolerated (EAN-13). Allowed: ean8, ean13, upca, upce, isbn10, isbn13, itf (i25), databar, databar_expanded, codabar, code39, code93, code128, qr (qrcode), sq (sqcode). An unknown token → 400." }
+        },
+        "oneOf": [
+          { "required": ["file"] },
+          { "required": ["data"] }
+        ]
+      },
+      "Barcode": {
+        "type": "object",
+        "required": ["type", "value", "page"],
+        "properties": {
+          "type": { "type": "string", "description": "The symbology: ean8, ean13, upca, upce, isbn10, isbn13, itf, databar, databar_expanded, codabar, code39, code93, code128, qr, sq" },
+          "value": { "type": "string", "description": "The decoded payload" },
+          "page": { "type": "integer", "minimum": 1, "description": "1-based page where the code was found (1 for a single image)" },
+          "bbox": {
+            "type": "object",
+            "description": "The symbol's pixel bounding box, omitted when the decoder did not report a position",
+            "required": ["x", "y", "w", "h"],
+            "properties": {
+              "x": { "type": "integer" },
+              "y": { "type": "integer" },
+              "w": { "type": "integer", "minimum": 0 },
+              "h": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      },
+      "BarcodeReadResponse": {
+        "type": "object",
+        "required": ["barcodes", "pages", "duration_ms"],
+        "properties": {
+          "barcodes": { "type": "array", "items": { "$ref": "#/components/schemas/Barcode" }, "description": "Decoded symbols in scan order (empty when none found)" },
+          "pages": { "type": "integer", "minimum": 1, "description": "Number of images/PDF pages scanned" },
+          "duration_ms": { "type": "integer", "minimum": 0, "description": "Total scan time, milliseconds" }
+        }
+      },
+      "PdfInfoResponse": {
+        "type": "object",
+        "required": ["pages", "file_size", "pdf_version", "width", "height", "orientation", "paper_size"],
+        "properties": {
+          "pages": { "type": "integer", "minimum": 1, "description": "Page count" },
+          "file_size": { "type": "integer", "minimum": 0, "description": "Size of the input bytes" },
+          "pdf_version": { "type": "string", "description": "PDF header version" },
+          "width": { "type": "number", "description": "Width of the first page in points (72 pt = 1 inch)" },
+          "height": { "type": "number", "description": "Height of the first page in points" },
+          "orientation": { "type": "string", "enum": ["portrait", "landscape"] },
+          "paper_size": { "type": "string", "description": "A4 / A3 / letter / … or custom W×H mm" },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "Document metadata (may be empty)"
+          }
+        }
+      },
+      "PageImage": {
+        "type": "object",
+        "required": ["page", "width", "height", "mime"],
+        "properties": {
+          "page": { "type": "integer", "minimum": 1, "description": "Page number, 1-based" },
+          "width": { "type": "integer", "minimum": 1, "description": "Final width in px" },
+          "height": { "type": "integer", "minimum": 1, "description": "Final height in px" },
+          "mime": { "type": "string", "description": "Image MIME type (image/jpeg, image/png, image/bmp)" },
+          "data": { "type": "string", "description": "Image bytes in base64 (output=data mode)" },
+          "name": { "type": "string", "description": "The temp file name, relative to DOCWORKS_FILE_ROOT (output=file mode; instead of data)" }
+        },
+        "anyOf": [
+          { "required": ["data"] },
+          { "required": ["name"] }
+        ]
+      },
+      "TempName": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "description": "The temp file name, relative to DOCWORKS_FILE_ROOT (no `temp/` prefix)" }
+        }
+      },
+      "TempIdResult": {
+        "type": "object",
+        "required": ["temp_id"],
+        "properties": {
+          "temp_id": { "type": "string", "description": "The deleted group" }
+        }
+      }
+    }
+  }
+}

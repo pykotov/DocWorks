@@ -1,0 +1,2 @@
+Just a plain text file used by the tests to verify that non-image,
+non-PDF files inside DOCWORKS_FILE_ROOT are rejected with HTTP 415.
